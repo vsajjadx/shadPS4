@@ -142,6 +142,30 @@ static bool HoldsGuestTexels(const Image& image) {
            IsVulkanFormatCompatible(image.info.pixel_format, image.backing->image.image_ci.format);
 }
 
+// A block-compressed texture can be produced through an unsigned, uncompressed storage
+// view of the same memory. Transfer the underlying bytes, not converted color values.
+static bool IsStorageBlockAlias(const ImageInfo& target, const ImageInfo& source) {
+    const bool raw_format = source.pixel_format == vk::Format::eR8G8B8A8Uint ||
+                            source.pixel_format == vk::Format::eR16G16Uint ||
+                            source.pixel_format == vk::Format::eR32Uint;
+    return target.props.is_block && !source.props.is_block && raw_format &&
+           !target.props.is_depth && !source.props.is_depth &&
+           target.num_samples == 1 && source.num_samples == 1 &&
+           target.type == AmdGpu::ImageType::Color2D && source.type == target.type &&
+           target.resources.levels == 1 && source.resources.levels == 1 &&
+           target.resources.layers == 1 && source.resources.layers == 1 &&
+           target.size.depth == 1 && target.size == source.size && target.pitch == source.pitch &&
+           target.guest_address == source.guest_address && target.guest_size != 0 &&
+           target.tile_mode == AmdGpu::TileMode::Thin1DThin &&
+           source.tile_mode == target.tile_mode && source.array_mode == target.array_mode &&
+           source.bank_swizzle == target.bank_swizzle && source.alt_tile == target.alt_tile &&
+           source.num_bits == 32 && (target.num_bits == 64 || target.num_bits == 128) &&
+           target.mips_layout[0].pitch == source.mips_layout[0].pitch &&
+           target.mips_layout[0].height == source.mips_layout[0].height &&
+           u64{target.guest_size} * 16 * source.num_bits ==
+               u64{source.guest_size} * target.num_bits;
+}
+
 /// The image that took over the contents of another holds them as recent as the other did.
 static void InheritAliasSeq(Image& dst, const Image& src) {
     if (src.HasGpuValidData()) {
@@ -215,8 +239,12 @@ void TextureCache::SyncAliasedImages(ImageId image_id, const ImageViewInfo& view
             other.info.guest_address + other.info.guest_size <= begin) {
             return;
         }
-        // An alias of another texel size holds unrelated data, such as a transient surface
-        // that shares the memory.
+        if (other.usage.storage && IsStorageBlockAlias(image.info, other.info)) {
+            writers.push_back(id);
+            writers_exact &= HoldsGuestTexels(other);
+            return;
+        }
+        // Other aliases of a different texel size may be unrelated transient surfaces.
         if (other.info.num_bits != image.info.num_bits) {
             return;
         }
@@ -651,6 +679,11 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
 
     // Equal address
     if (image_info.guest_address == cache_image.info.guest_address) {
+        // Keep the storage producer alive until the sampled compressed view has synchronized it.
+        if (cache_image.usage.storage && cache_image.HasGpuValidData() &&
+            IsStorageBlockAlias(image_info, cache_image.info)) {
+            return {merged_image_id, -1, -1};
+        }
         const u32 lhs_block_size = image_info.num_bits * image_info.num_samples;
         const u32 rhs_block_size = cache_image.info.num_bits * cache_image.info.num_samples;
         if (image_info.BlockDim() != cache_image.info.BlockDim() ||
