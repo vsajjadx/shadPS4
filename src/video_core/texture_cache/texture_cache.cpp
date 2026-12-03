@@ -200,8 +200,11 @@ void TextureCache::WriteAliasToBuffer(ImageId image_id, VAddr begin, VAddr end) 
         copies[0].imageSubresource.layerCount = last - first + 1;
         copies[0].bufferOffset += first * layer_size;
     }
+    // TileImage acquires its own scratch buffer. Keep the output allocation held until
+    // both the tiling dispatch and the copy have been recorded: an unsynchronized large
+    // allocation can otherwise return the same buffer for input and output.
     const auto temp = runtime.GetStagingPool().Request(image.info.guest_size,
-                                                       MemoryType::DeviceLocal, 256, false, true);
+                                                       MemoryType::DeviceLocal, 256, true);
     tile_manager.TileImage(image, copies, temp.buffer, temp.offset);
     const auto [buffer, offset] =
         buffer_cache.ObtainBuffer(begin, static_cast<u32>(end - begin), flags);
@@ -211,6 +214,7 @@ void TextureCache::WriteAliasToBuffer(ImageId image_id, VAddr begin, VAddr end) 
         .size = end - begin,
     };
     runtime.CopyBuffer(temp.buffer, buffer, std::span{&copy, 1});
+    runtime.GetStagingPool().FreeDeferred(temp);
 }
 
 void TextureCache::SyncAliasedImages(ImageId image_id, const ImageViewInfo& view) {
