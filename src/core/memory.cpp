@@ -310,7 +310,11 @@ PAddr MemoryManager::Allocate(PAddr search_start, PAddr search_end, u64 size, u6
 
 s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
     // Basic bounds checking
-    if (phys_addr > total_direct_size || (is_checked && phys_addr + size > total_direct_size)) {
+    if (size == 0) {
+        return ORBIS_OK;
+    }
+    if (phys_addr >= total_direct_size ||
+        (is_checked && size > total_direct_size - phys_addr)) {
         LOG_ERROR(Kernel_Vmm, "phys_addr {:#x}, size {:#x} goes outside dmem map", phys_addr, size);
         if (is_checked) {
             return ORBIS_KERNEL_ERROR_ENOENT;
@@ -318,16 +322,13 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
         return ORBIS_OK;
     }
 
+    size = std::min(size, total_direct_size - phys_addr);
+    const PAddr phys_end = phys_addr + size;
     std::scoped_lock lk{unmap_mutex};
     // If this is a checked free, then all direct memory in range must be allocated.
     std::vector<std::pair<PAddr, u64>> free_list;
-    u64 remaining_size = size;
     auto phys_handle = FindDmemArea(phys_addr);
-    for (; phys_handle != dmem_map.end(); phys_handle++) {
-        if (remaining_size == 0) {
-            // Done searching
-            break;
-        }
+    for (; phys_handle != dmem_map.end() && phys_handle->first < phys_end; ++phys_handle) {
         auto& dmem_area = phys_handle->second;
         if (dmem_area.dma_type == PhysicalMemoryType::Free) {
             if (is_checked) {
@@ -341,13 +342,8 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
 
         // Store physical address and size to release
         const PAddr current_phys_addr = std::max<PAddr>(phys_addr, phys_handle->first);
-        const u64 start_in_dma = current_phys_addr - phys_handle->first;
-        const u64 size_in_dma =
-            std::min<u64>(remaining_size, phys_handle->second.size - start_in_dma);
+        const u64 size_in_dma = std::min(phys_end, dmem_area.GetEnd()) - current_phys_addr;
         free_list.emplace_back(current_phys_addr, size_in_dma);
-
-        // Track remaining size to free
-        remaining_size -= size_in_dma;
     }
 
     // Release any dmem mappings that reference this physical block.
@@ -1090,6 +1086,7 @@ s64 MemoryManager::ProtectBytes(VAddr addr, VirtualMemoryArea& vma_base, u64 siz
     const auto adjusted_size = std::min<u64>(vma_base.size - start_in_vma, size);
     const MemoryProt old_prot = vma_base.prot;
     const MemoryProt new_prot = prot;
+    const VMAType old_type = vma_base.type;
 
     if (vma_base.type == VMAType::Free || vma_base.type == VMAType::PoolReserved) {
         // On PS4, protecting freed memory does nothing.
@@ -1136,7 +1133,7 @@ s64 MemoryManager::ProtectBytes(VAddr addr, VirtualMemoryArea& vma_base, u64 siz
     new_vma.prot = prot;
     MergeAdjacent(vma_map, new_it);
 
-    if (vma_base.type == VMAType::Reserved) {
+    if (old_type == VMAType::Reserved) {
         // On PS4, protections change vma_map, but don't apply.
         // Return early to avoid protecting memory that isn't mapped in address space.
         return adjusted_size;
@@ -1174,7 +1171,7 @@ s32 MemoryManager::Protect(VAddr addr, u64 size, MemoryProt prot) {
     if (addr >= vend) {
         return ORBIS_OK;
     }
-    if (addr + size > vend) {
+    if (size > vend - addr) {
         size = vend - addr;
     }
 
@@ -1184,19 +1181,27 @@ s32 MemoryManager::Protect(VAddr addr, u64 size, MemoryProt prot) {
     MemoryProt valid_flags = prot & flag_mask;
 
     // Protect all VMAs between addr and addr + size.
-    s64 protected_bytes = 0;
+    u64 protected_bytes = 0;
     while (protected_bytes < size) {
-        auto it = FindVMA(addr + protected_bytes);
+        const auto current_addr = addr + protected_bytes;
+        auto it = vma_map.upper_bound(current_addr);
+        if (it != vma_map.begin()) {
+            const auto prev = std::prev(it);
+            if (current_addr < prev->second.base + prev->second.size) {
+                it = prev;
+            }
+        }
         if (it == vma_map.end()) {
             break;
         }
         auto& vma_base = it->second;
-        if (vma_base.base > addr + protected_bytes) {
+        if (vma_base.base > current_addr) {
             // Account for potential gaps in memory map.
-            protected_bytes += vma_base.base - (addr + protected_bytes);
-            if (protected_bytes >= size) {
+            const u64 skip = vma_base.base - current_addr;
+            if (skip >= size - protected_bytes) {
                 break;
             }
+            protected_bytes += skip;
         }
         auto result = ProtectBytes(addr + protected_bytes, vma_base, size - protected_bytes, prot);
         if (result < 0) {
@@ -1344,15 +1349,35 @@ s32 MemoryManager::DirectQueryAvailable(PAddr search_start, PAddr search_end, u6
 s32 MemoryManager::SetDirectMemoryType(VAddr addr, u64 size, s32 memory_type) {
     std::scoped_lock lk{mutex, unmap_mutex};
 
-    ASSERT_MSG(IsValidMapping(addr, size), "Attempted to access invalid address {:#x}", addr);
-
-    // Search through all VMAs covered by the provided range.
-    // We aren't modifying these VMAs, so it's safe to iterate through them.
+    if (size == 0 || vma_map.empty()) {
+        return ORBIS_OK;
+    }
+    const auto& last = std::prev(vma_map.end())->second;
+    const VAddr end = last.base + last.size;
+    if (addr >= end) {
+        return ORBIS_OK;
+    }
     VAddr current_addr = addr;
-    u64 remaining_size = size;
-    auto vma_handle = FindVMA(addr);
-    while (vma_handle != vma_map.end() && remaining_size > 0) {
-        // Calculate position in vma
+    u64 remaining_size = std::min(size, end - addr);
+    while (remaining_size > 0) {
+        auto vma_handle = vma_map.upper_bound(current_addr);
+        if (vma_handle != vma_map.begin()) {
+            const auto prev = std::prev(vma_handle);
+            if (current_addr < prev->second.base + prev->second.size) {
+                vma_handle = prev;
+            }
+        }
+        if (vma_handle == vma_map.end()) {
+            break;
+        }
+        if (vma_handle->second.base > current_addr) {
+            const u64 skip = vma_handle->second.base - current_addr;
+            if (skip >= remaining_size) {
+                break;
+            }
+            current_addr += skip;
+            remaining_size -= skip;
+        }
         const VAddr start_in_vma = current_addr - vma_handle->second.base;
         const u64 size_in_vma =
             std::min<u64>(remaining_size, vma_handle->second.size - start_in_vma);
@@ -1384,12 +1409,7 @@ s32 MemoryManager::SetDirectMemoryType(VAddr addr, u64 size, s32 memory_type) {
         current_addr += size_in_vma;
         remaining_size -= size_in_vma;
 
-        // Check if VMA can be merged with adjacent areas after modifications.
-        vma_handle = MergeAdjacent(vma_map, vma_handle);
-        if (vma_handle->second.base + vma_handle->second.size <= current_addr) {
-            // If we're now in the next VMA, then go to the next handle.
-            vma_handle++;
-        }
+        MergeAdjacent(vma_map, vma_handle);
     }
 
     return ORBIS_OK;
