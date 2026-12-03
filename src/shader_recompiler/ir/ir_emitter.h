@@ -83,6 +83,7 @@ public:
     [[nodiscard]] U1 GetAttributeU1(Attribute attribute, u32 comp = 0);
     [[nodiscard]] U32 GetAttributeU32(Attribute attribute, u32 comp = 0);
     void SetAttribute(Attribute attribute, const F32& value, u32 comp = 0);
+    void SetAttributeIf(Attribute attribute, const F32& value, u32 comp, const U1& condition);
 
     [[nodiscard]] F32 GetTessGenericAttribute(const U32& vertex_index, const U32& attr_index,
                                               const U32& comp_index);

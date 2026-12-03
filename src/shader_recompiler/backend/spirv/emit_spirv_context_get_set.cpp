@@ -344,6 +344,18 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
     }
 }
 
+void EmitSetAttributeIf(EmitContext& ctx, IR::Attribute attr, Id value, u32 element,
+                        Id condition) {
+    const Id write_label = ctx.OpLabel();
+    const Id merge_label = ctx.OpLabel();
+    ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(condition, write_label, merge_label);
+    ctx.AddLabel(write_label);
+    EmitSetAttribute(ctx, attr, value, element);
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(merge_label);
+}
+
 Id EmitGetTessGenericAttribute(EmitContext& ctx, Id vertex_index, Id attr_index, Id comp_index) {
     const auto attr_comp_ptr = ctx.TypePointer(spv::StorageClass::Input, ctx.F32[1]);
     return ctx.OpLoad(ctx.F32[1], ctx.OpAccessChain(attr_comp_ptr, ctx.input_attr_array,

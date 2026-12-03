@@ -48,6 +48,7 @@ void Visit(Info& info, const IR::Inst& inst, Profile const& profile) {
     case IR::Opcode::GetAttributeU32:
         info.loads.Set(inst.Arg(0).Attribute(), inst.Arg(1).U32());
         break;
+    case IR::Opcode::SetAttributeIf:
     case IR::Opcode::SetAttribute:
         info.stores.Set(inst.Arg(0).Attribute(), inst.Arg(2).U32());
         break;

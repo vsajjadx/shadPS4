@@ -48,6 +48,7 @@ bool Inst::MayHaveSideEffects() const noexcept {
     case Opcode::Epilogue:
     case Opcode::Discard:
     case Opcode::DiscardCond:
+    case Opcode::SetAttributeIf:
     case Opcode::SetAttribute:
     case Opcode::SetTcsGenericAttribute:
     case Opcode::SetPatch:

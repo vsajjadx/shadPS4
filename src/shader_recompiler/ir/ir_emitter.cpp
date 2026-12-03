@@ -263,6 +263,11 @@ void IREmitter::SetAttribute(IR::Attribute attribute, const F32& value, u32 comp
     Inst(Opcode::SetAttribute, attribute, value, Imm32(comp));
 }
 
+void IREmitter::SetAttributeIf(IR::Attribute attribute, const F32& value, u32 comp,
+                               const U1& condition) {
+    Inst(Opcode::SetAttributeIf, attribute, value, Imm32(comp), condition);
+}
+
 F32 IREmitter::GetTessGenericAttribute(const U32& vertex_index, const U32& attr_index,
                                        const U32& comp_index) {
     return Inst<F32>(IR::Opcode::GetTessGenericAttribute, vertex_index, attr_index, comp_index);

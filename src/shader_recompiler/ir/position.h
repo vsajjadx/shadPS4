@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <optional>
 #include <magic_enum/magic_enum.hpp>
 #include "common/logging/log.h"
 #include "shader_recompiler/ir/ir_emitter.h"
@@ -14,9 +15,17 @@ namespace Shader::IR {
 template <typename StageRuntimeInfo>
 inline void ExportPosition(IREmitter& ir, const StageRuntimeInfo& stage,
                            bool tess_emulated_primitive, Attribute attribute, u32 comp,
-                           const IR::F32& value) {
+                           const IR::F32& value,
+                           std::optional<IR::U1> condition = std::nullopt) {
+    const auto write = [&](Attribute attr, const IR::F32& data, u32 component = 0) {
+        if (condition) {
+            ir.SetAttributeIf(attr, data, component, *condition);
+        } else {
+            ir.SetAttribute(attr, data, component);
+        }
+    };
     if (attribute == Attribute::Position0) {
-        ir.SetAttribute(attribute, value, comp);
+        write(attribute, value, comp);
         return;
     }
 
@@ -49,7 +58,7 @@ inline void ExportPosition(IREmitter& ir, const StageRuntimeInfo& stage,
     case Output::ClipDist6:
     case Output::ClipDist7: {
         const u32 index = u32(output) - u32(Output::ClipDist0);
-        ir.SetAttribute(IR::Attribute::ClipDistance, value, index);
+        write(IR::Attribute::ClipDistance, value, index);
         break;
     }
     case Output::CullDist0:
@@ -61,17 +70,17 @@ inline void ExportPosition(IREmitter& ir, const StageRuntimeInfo& stage,
     case Output::CullDist6:
     case Output::CullDist7: {
         const u32 index = u32(output) - u32(Output::CullDist0);
-        ir.SetAttribute(IR::Attribute::CullDistance, value, index);
+        write(IR::Attribute::CullDistance, value, index);
         break;
     }
     case Output::PointSize:
-        ir.SetAttribute(IR::Attribute::PointSize, value);
+        write(IR::Attribute::PointSize, value);
         break;
     case Output::RenderTargetIndex:
-        ir.SetAttribute(IR::Attribute::RenderTargetIndex, value);
+        write(IR::Attribute::RenderTargetIndex, value);
         break;
     case Output::ViewportIndex:
-        ir.SetAttribute(IR::Attribute::ViewportIndex, value);
+        write(IR::Attribute::ViewportIndex, value);
         break;
     case Output::None:
         LOG_WARNING(Render_Recompiler, "The {} component of {} isn't mapped, skipping",

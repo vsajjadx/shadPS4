@@ -201,6 +201,28 @@ void RingAccessElimination(const IR::Program& program, const RuntimeInfo& runtim
                         if (const auto dest = find_export(*effective); dest != map.end()) {
                             it = dest;
                         }
+                    } else if (!map.empty()) {
+                        // A loop-carried or otherwise dynamic VGPR byte offset can select
+                        // different channels. Use the same ring layout as the static path
+                        // instead of silently routing every store to the immediate offset.
+                        const auto address = IR::U32{ir.IAdd(IR::GetBufferVOffsetArg(&inst),
+                                                            ir.Imm32(static_cast<u32>(offset)))};
+                        const auto channel_bytes = ir.Imm32(static_cast<u32>(comp_ofs));
+                        const auto channel = ir.IDiv(address, channel_bytes);
+                        const auto aligned = IR::U32{ir.IMul(channel, channel_bytes)};
+                        const auto ring_byte = ir.IMod(aligned, ir.Imm32(static_cast<u32>(output_size)));
+                        const auto export_offset = IR::U32{ir.IMul(ring_byte, ir.Imm32(16u))};
+                        inst.Invalidate();
+                        for (const auto& [key, dest] : map) {
+                            const auto& [attr, comp] = dest;
+                            const auto condition = ir.IEqual(export_offset, ir.Imm32(key));
+                            if (IsPosition(attr)) {
+                                ExportPosition(ir, gs_info, false, attr, comp, data, condition);
+                            } else {
+                                ir.SetAttributeIf(attr, data, comp, condition);
+                            }
+                        }
+                        break;
                     }
                 }
                 ASSERT(it != map.end());

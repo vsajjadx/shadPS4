@@ -480,5 +480,8 @@ OPCODE(DataAppend,                                          U32,            U32,
 OPCODE(DataConsume,                                         U32,            U32,            U1                                                              )
 OPCODE(GroupAny,                                            U1,             U1,                                                                             )
 
+// Conditional output stores (geometry ring addressing)
+OPCODE(SetAttributeIf,                                      Void,           Attribute,      F32,            U32,            U1,                            )
+
 // Time operations
 OPCODE(Memtime,                                             U64,                                                                                            )
