@@ -867,6 +867,16 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     buffer_infos.clear();
     image_infos.clear();
     heap_bind_sets.clear();
+    // Descriptor writes hold pointers into image_infos across all stages. Reserve an upper
+    // bound before recording any writes, including storage image mip-array elements.
+    size_t max_image_infos = 0;
+    for (const auto* stage : pipeline->GetStages()) {
+        if (stage) {
+            max_image_infos += stage->images.size() * Shader::MaxImageMipBindings +
+                               stage->samplers.size();
+        }
+    }
+    image_infos.reserve(max_image_infos);
 
     bool uses_dma = false;
 
@@ -1509,6 +1519,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
     boost::container::small_vector<u32, 8> image_descriptor_array_sizes;
 
     u32 num_images{};
+    image_bindings.resize(stage.images.size() * Shader::MaxImageMipBindings);
     for (const auto& image_desc : stage.images) {
         // The Order: 1886: CS shaders 0xa7b66f58/0xefaaab2b have garbage T# data
         // (mode always 1, textures never actually sampled). Bind empty descriptors
@@ -1521,12 +1532,22 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
         if (image_desc.is_heap) {
             continue;
         }
-        if ((stage.null_image_mask >> desc_idx) & 1 ||
+        const u32 num_bindings = image_desc.NumBindings(stage);
+        const auto bind_null = [&] {
+            for (u32 i = 0; i < num_bindings; ++i) {
+                auto& slot = image_bindings[num_images++];
+                slot.image_id = {};
+                slot.desc.type = image_desc.is_written
+                                     ? VideoCore::TextureCache::BindingType::Storage
+                                     : VideoCore::TextureCache::BindingType::Texture;
+            }
+            image_descriptor_array_sizes.push_back(num_bindings);
+        };
+        if (stage.null_image_mask.test(desc_idx) ||
             (Common::HackFeatures::isTheOrder1886 &&
              (stage.pgm_hash == 0xa7b66f58 || stage.pgm_hash == 0xefaaab2b ||
               stage.pgm_hash == 0x804aeead))) {
-            image_bindings[num_images++].image_id = {};
-            image_descriptor_array_sizes.push_back(1);
+            bind_null();
             continue;
         }
 
@@ -1538,8 +1559,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
         // failure feeding a bogus T#, and would trip the SurfaceFormat assert.
         if (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid ||
             AmdGpu::IsFmask(data_fmt)) {
-            image_bindings[num_images++].image_id = {};
-            image_descriptor_array_sizes.push_back(1);
+            bind_null();
             continue;
         }
 
@@ -1553,13 +1573,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
                         "data_format={}, num_format={}, tile_mode={}",
                         tsharp.Address(), tsharp.pitch, tsharp.width, static_cast<u32>(data_fmt),
                         static_cast<u32>(num_fmt), static_cast<u32>(tsharp.GetTileMode()));
-            image_bindings[num_images++].image_id = {};
-            image_descriptor_array_sizes.push_back(1);
+            bind_null();
             continue;
         }
 
         const Shader::MipStorageFallbackMode mip_fallback_mode = image_desc.mip_fallback_mode;
-        const u32 num_bindings = image_desc.NumBindings(stage);
 
         for (auto i = 0; i < num_bindings; i++) {
             auto& [image_id, desc] = image_bindings[num_images++];

@@ -109,7 +109,7 @@ struct Info : InfoPersistent {
     PersistentSrtInfo srt_info;
     /// Images to bind as null for the current draw, because it reuses a permutation compiled for
     /// a different image type in these slots. Set by the pipeline cache on every lookup.
-    u64 null_image_mask{};
+    ImageNullMask null_image_mask{};
 
     AttributeFlags loads{};
     AttributeFlags stores{};

@@ -203,15 +203,13 @@ private:
         VideoCore::ImageId image_id;
         VideoCore::TextureCache::ImageDesc desc;
     };
-    std::array<ImageBinding, Shader::NUM_IMAGES> image_bindings;
+    std::vector<ImageBinding> image_bindings;
     std::array<ImageBinding, AmdGpu::NUM_COLOR_BUFFERS> cb_descs;
     ImageBinding db_desc;
 
     // Filled for every stage of a pipeline, with the samplers next to the images.
-    static constexpr u32 MaxPipelineImageInfos =
-        (Shader::NUM_IMAGES + Shader::NUM_SAMPLERS) * Shader::MaxStageTypes;
     static constexpr u32 MaxPipelineBufferInfos = Shader::NUM_BUFFERS * Shader::MaxStageTypes;
-    boost::container::static_vector<vk::DescriptorImageInfo, MaxPipelineImageInfos> image_infos;
+    std::vector<vk::DescriptorImageInfo> image_infos;
     boost::container::static_vector<vk::DescriptorBufferInfo, MaxPipelineBufferInfos> buffer_infos;
 
     struct BoundBuffer {

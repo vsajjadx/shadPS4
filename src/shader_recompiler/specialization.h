@@ -84,7 +84,7 @@ struct SamplerSpecialization {
  * after the first compilation of a module.
  */
 struct StageSpecialization {
-    static constexpr size_t MaxStageResources = 128;
+    static constexpr size_t MaxStageResources = NUM_BUFFERS + NUM_IMAGES + NUM_FMASKS;
 
     const Info* info{};
     RuntimeInfo runtime_info{};
@@ -273,9 +273,9 @@ struct StageSpecialization {
 
     /// Returns true if other only differs from this in sampled images that this module could
     /// still be used for by binding them as null. Their indices are set in null_mask.
-    bool DiffersOnlyInSampledImages(const StageSpecialization& other, u64& null_mask,
+    bool DiffersOnlyInSampledImages(const StageSpecialization& other, ImageNullMask& null_mask,
                                     u32& num_differences) const {
-        null_mask = 0;
+        null_mask.reset();
         num_differences = 0;
         if (!Valid() || vs_attribs != other.vs_attribs || runtime_info != other.runtime_info ||
             fetch_shader_data != other.fetch_shader_data || fmasks != other.fmasks ||
@@ -296,7 +296,7 @@ struct StageSpecialization {
                 other.images[i].num_bindings != 1) {
                 return false;
             }
-            null_mask |= 1ULL << i;
+            null_mask.set(i);
             ++num_differences;
         }
         for (u32 i = 0; i < samplers.size(); i++) {

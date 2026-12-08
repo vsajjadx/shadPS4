@@ -8,15 +8,18 @@
 #include "shader_recompiler/ir/type.h"
 #include "video_core/amdgpu/resource.h"
 
+#include <bitset>
 #include <boost/container/static_vector.hpp>
 
 namespace Shader {
 
 static constexpr u32 NUM_USER_DATA_REGS = 16;
-static constexpr u32 NUM_IMAGES = 64;
+static constexpr u32 NUM_IMAGES = 128;
 static constexpr u32 NUM_BUFFERS = 56;
-static constexpr u32 NUM_SAMPLERS = 16;
-static constexpr u32 NUM_FMASKS = 8;
+static constexpr u32 NUM_SAMPLERS = 64;
+static constexpr u32 NUM_FMASKS = 16;
+static constexpr u32 MaxImageMipBindings = 16;
+using ImageNullMask = std::bitset<NUM_IMAGES>;
 
 using SharpLocation = u16;
 
@@ -206,7 +209,9 @@ struct ImageResource {
         }
         const AmdGpu::Image tsharp = GetSharp(info);
         return (mip_fallback_mode == MipStorageFallbackMode::DynamicIndex)
-                   ? (tsharp.last_level - tsharp.base_level + 1)
+                   ? (tsharp.last_level >= tsharp.base_level
+                          ? tsharp.last_level - tsharp.base_level + 1
+                          : 1)
                    : 1;
     }
 };
