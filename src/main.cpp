@@ -46,9 +46,9 @@ static std::optional<int> RelaunchWithGuestAddressSpace() {
     if (policy.EnableBottomUpRandomization && policy.EnableHighEntropy) {
         return std::nullopt;
     }
-    const char* ipc = std::getenv("SHADPS4_ENABLE_IPC");
-    if (ipc && std::string_view(ipc) == "true") {
-        return std::nullopt;
+    if (std::getenv("SHADPS4_GUEST_ASLR_RELAUNCHED")) {
+        std::cerr << "Windows did not enable the required guest address space mitigation\n";
+        return EXIT_FAILURE;
     }
     Common::WindowsProcessStartupInfo attributes;
     if (attributes.Error() != ERROR_SUCCESS) {
@@ -72,11 +72,42 @@ static std::optional<int> RelaunchWithGuestAddressSpace() {
     if (valid(startup.hStdInput) && valid(startup.hStdOutput) && valid(startup.hStdError)) {
         startup.dwFlags |= STARTF_USESTDHANDLES;
     }
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) {
+        std::cerr << "Cannot create emulator child job: " << GetLastError() << '\n';
+        return EXIT_FAILURE;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits,
+                                 sizeof(limits))) {
+        std::cerr << "Cannot configure emulator child job: " << GetLastError() << '\n';
+        CloseHandle(job);
+        return EXIT_FAILURE;
+    }
     PROCESS_INFORMATION child{};
-    if (!CreateProcessW(executable.c_str(), command_line.data(), nullptr, nullptr, TRUE,
-                        EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, attributes.Apply(startup),
-                        &child)) {
-        std::cerr << "Cannot launch with a free guest address space: " << GetLastError() << '\n';
+    if (!SetEnvironmentVariableW(L"SHADPS4_GUEST_ASLR_RELAUNCHED", L"1")) {
+        CloseHandle(job);
+        return EXIT_FAILURE;
+    }
+    const BOOL created =
+        CreateProcessW(executable.c_str(), command_line.data(), nullptr, nullptr, TRUE,
+                       EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, nullptr,
+                       attributes.Apply(startup), &child);
+    const DWORD create_error = created ? ERROR_SUCCESS : GetLastError();
+    SetEnvironmentVariableW(L"SHADPS4_GUEST_ASLR_RELAUNCHED", nullptr);
+    if (!created) {
+        std::cerr << "Cannot launch with a free guest address space: " << create_error << '\n';
+        CloseHandle(job);
+        return EXIT_FAILURE;
+    }
+    if (!AssignProcessToJobObject(job, child.hProcess) ||
+        ResumeThread(child.hThread) == static_cast<DWORD>(-1)) {
+        std::cerr << "Cannot start emulator child safely: " << GetLastError() << '\n';
+        TerminateProcess(child.hProcess, EXIT_FAILURE);
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+        CloseHandle(job);
         return EXIT_FAILURE;
     }
     CloseHandle(child.hThread);
@@ -85,6 +116,7 @@ static std::optional<int> RelaunchWithGuestAddressSpace() {
         GetExitCodeProcess(child.hProcess, &exit_code);
     }
     CloseHandle(child.hProcess);
+    CloseHandle(job);
     return static_cast<int>(exit_code);
 }
 #endif
