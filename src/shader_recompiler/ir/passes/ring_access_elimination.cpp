@@ -190,17 +190,15 @@ void RingAccessElimination(const IR::Program& program, const RuntimeInfo& runtim
                     std::max<u32>(gs_info.output_vertices * dwords_per_vertex, 1) * sizeof(u32);
 
                 const auto& map = info.gs_copy_data.attr_map;
-                const auto find_export = [&](u32 ring_offset) {
-                    return map.find((((ring_offset / comp_ofs) * comp_ofs) % output_size) * 16u);
+                const auto export_key = [&](u32 ring_offset) {
+                    return (((ring_offset / comp_ofs) * comp_ofs) % output_size) * 16u;
                 };
-                auto it = find_export(offset);
+                u32 ring_offset = offset;
                 if (buffer_info.voffset_enable && !buffer_info.index_enable) {
                     const auto effective =
                         StaticRingStoreOffset(IR::GetBufferVOffsetArg(&inst), offset, comp_ofs);
                     if (effective) {
-                        if (const auto dest = find_export(*effective); dest != map.end()) {
-                            it = dest;
-                        }
+                        ring_offset = *effective;
                     } else if (!map.empty()) {
                         // A loop-carried or otherwise dynamic VGPR byte offset can select
                         // different channels. Use the same ring layout as the static path
@@ -225,7 +223,17 @@ void RingAccessElimination(const IR::Program& program, const RuntimeInfo& runtim
                         break;
                     }
                 }
-                ASSERT(it != map.end());
+                const auto key = export_key(ring_offset);
+                const auto it = map.find(key);
+                if (it == map.end() && !buffer_info.index_enable &&
+                    info.gs_copy_data.IsUnreadOffset(key, gs_info.output_vertices)) {
+                    inst.Invalidate();
+                    break;
+                }
+                ASSERT_MSG(it != map.end(),
+                           "Unresolved geometry export: ring offset {:#x}, copy offset {:#x}, "
+                           "hardware vertices {}, copy vertices {}",
+                           ring_offset, key, gs_info.output_vertices, copy_vertices);
                 const auto& [attr, comp] = it->second;
 
                 inst.Invalidate();
