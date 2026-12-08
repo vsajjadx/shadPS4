@@ -273,39 +273,33 @@ PAddr MemoryManager::Allocate(PAddr search_start, PAddr search_end, u64 size, u6
                               s32 memory_type) {
     std::scoped_lock lk{mutex, unmap_mutex};
     alignment = alignment > 0 ? alignment : GUEST_PAGE_SIZE;
-
-    auto dmem_area = FindDmemArea(search_start);
-    auto mapping_start =
-        Common::AlignUp(std::max<PAddr>(search_start, dmem_area->second.base), alignment);
-    auto mapping_end = mapping_start + size;
-
-    // Find the first free, large enough dmem area in the range.
-    while (dmem_area->second.dma_type != PhysicalMemoryType::Free ||
-           dmem_area->second.GetEnd() < mapping_end) {
-        // The current dmem_area isn't suitable, move to the next one.
-        dmem_area++;
-        if (dmem_area == dmem_map.end()) {
-            break;
-        }
-
-        // Update local variables based on the new dmem_area
-        mapping_start = Common::AlignUp(dmem_area->second.base, alignment);
-        mapping_end = mapping_start + size;
-    }
-
-    if (dmem_area == dmem_map.end() || mapping_end > search_end) {
-        // There are no suitable mappings in this range
-        LOG_ERROR(Kernel_Vmm, "Unable to find free direct memory area: size = {:#x}", size);
+    search_end = std::min<PAddr>(search_end, total_direct_size);
+    if (search_start >= search_end || size == 0 || size > search_end - search_start) {
         return -1;
     }
 
-    // Add the allocated region to the list and commit its pages.
-    auto& area = CarvePhysArea(dmem_map, mapping_start, size)->second;
-    area.memory_type = memory_type;
-    area.dma_type = PhysicalMemoryType::Allocated;
-    MergeAdjacent(dmem_map, dmem_area);
+    for (auto it = FindDmemArea(search_start);
+         it != dmem_map.end() && it->second.base < search_end; ++it) {
+        const auto& area = it->second;
+        if (area.dma_type != PhysicalMemoryType::Free) {
+            continue;
+        }
+        const PAddr mapping_start =
+            Common::AlignUp(std::max<PAddr>(search_start, area.base), alignment);
+        const PAddr available_end = std::min(search_end, area.GetEnd());
+        if (mapping_start > available_end || size > available_end - mapping_start) {
+            continue;
+        }
 
-    return mapping_start;
+        const auto handle = CarvePhysArea(dmem_map, mapping_start, size);
+        handle->second.memory_type = memory_type;
+        handle->second.dma_type = PhysicalMemoryType::Allocated;
+        MergeAdjacent(dmem_map, handle);
+        return mapping_start;
+    }
+
+    LOG_ERROR(Kernel_Vmm, "Unable to find free direct memory area: size = {:#x}", size);
+    return -1;
 }
 
 s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
@@ -390,6 +384,7 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
         auto& new_dmem_area = dmem_handle->second;
         new_dmem_area.dma_type = PhysicalMemoryType::Free;
         new_dmem_area.memory_type = 0;
+        new_dmem_area.direct_mapping_count = 0;
 
         // Merge the new dmem_area with dmem_map
         MergeAdjacent(dmem_map, dmem_handle);
@@ -552,8 +547,9 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
 
     PhysHandle dmem_area;
     // Validate the requested physical address range
-    if (phys_addr != -1) {
-        if (total_direct_size < phys_addr + size) {
+    if (type == VMAType::Direct || phys_addr != -1) {
+        if (size == 0 || phys_addr >= total_direct_size ||
+            size > total_direct_size - phys_addr) {
             LOG_ERROR(Kernel_Vmm, "Unable to map {:#x} bytes at physical address {:#x}", size,
                       phys_addr);
             return ORBIS_KERNEL_ERROR_ENOMEM;
@@ -676,11 +672,12 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
                 std::min<u64>(dmem_area->second.size - offset_in_dma, remaining_size);
             const auto dmem_handle = CarvePhysArea(dmem_map, start_phys_addr, size_in_dma);
             auto& new_dmem_area = dmem_handle->second;
-            new_dmem_area.dma_type = PhysicalMemoryType::Mapped;
+            new_dmem_area.AddDirectMapping();
 
             // Add the dmem area to this vma, merge it with any similar tracked areas.
             const u64 offset_in_vma = current_phys_addr - phys_addr;
             new_vma.phys_areas[offset_in_vma] = dmem_handle->second;
+            new_vma.phys_areas[offset_in_vma].direct_mapping_count = 0;
             MergeAdjacent(new_vma.phys_areas, new_vma.phys_areas.find(offset_in_vma));
 
             // Merge the new dmem_area with dmem_map
@@ -985,7 +982,7 @@ u64 MemoryManager::UnmapBytesFromEntry(VAddr virtual_addr, VirtualMemoryArea vma
                 ForEachCarvedPhysPart(
                     dmem_map, phys_addr, size_in_dma,
                     [&](PAddr, u64, PhysHandle new_dmem_handle) {
-                        new_dmem_handle->second.dma_type = PhysicalMemoryType::Allocated;
+                        new_dmem_handle->second.RemoveDirectMapping();
 
                         // Coalesce with nearby direct memory areas.
                         MergeAdjacent(dmem_map, new_dmem_handle);

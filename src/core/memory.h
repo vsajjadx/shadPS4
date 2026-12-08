@@ -77,9 +77,26 @@ struct PhysicalMemoryArea {
     u64 size = 0;
     s32 memory_type = 0;
     PhysicalMemoryType dma_type = PhysicalMemoryType::Free;
+    u32 direct_mapping_count = 0;
 
     PAddr GetEnd() const {
         return base + size;
+    }
+
+    void AddDirectMapping() {
+        ASSERT_MSG(dma_type == PhysicalMemoryType::Allocated ||
+                       dma_type == PhysicalMemoryType::Mapped,
+                   "Mapping unallocated direct memory");
+        ++direct_mapping_count;
+        dma_type = PhysicalMemoryType::Mapped;
+    }
+
+    void RemoveDirectMapping() {
+        ASSERT_MSG(direct_mapping_count > 0 && dma_type == PhysicalMemoryType::Mapped,
+                   "Unmapping direct memory without a mapping");
+        if (--direct_mapping_count == 0) {
+            dma_type = PhysicalMemoryType::Allocated;
+        }
     }
 
     bool CanMergeWith(const PhysicalMemoryArea& next) const {
@@ -89,7 +106,7 @@ struct PhysicalMemoryArea {
         if (memory_type != next.memory_type) {
             return false;
         }
-        if (dma_type != next.dma_type) {
+        if (dma_type != next.dma_type || direct_mapping_count != next.direct_mapping_count) {
             return false;
         }
         return true;
